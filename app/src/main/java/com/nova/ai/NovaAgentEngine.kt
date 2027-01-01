@@ -1,0 +1,227 @@
+package com.nova.ai
+
+import android.accessibilityservice.AccessibilityService
+import android.app.DownloadManager
+import android.app.SearchManager
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.AlarmClock
+import android.provider.CalendarContract
+import android.provider.Settings
+import org.json.JSONObject
+import java.util.Calendar
+
+enum class AgentActionType {
+    OPEN_APP,
+    SET_ALARM,
+    SET_TIMER,
+    ADD_REMINDER,
+    OPEN_SETTINGS,
+    OPEN_DOWNLOADS,
+    WEB_SEARCH,
+    OPEN_URL,
+    GLOBAL_BACK,
+    GLOBAL_HOME,
+    GLOBAL_RECENTS,
+    GLOBAL_NOTIFICATIONS,
+    TAP_TEXT,
+    SCROLL_DOWN,
+    SCROLL_UP
+}
+
+data class PendingAgentAction(
+    val type: AgentActionType,
+    val target: String = "",
+    val message: String = "",
+    val hour: Int = -1,
+    val minute: Int = -1,
+    val seconds: Int = 0,
+    val summary: String = ""
+)
+
+object NovaAgentState {
+    @Volatile
+    var killSwitchActive: Boolean = false
+        private set
+
+    fun triggerKillSwitch() {
+        killSwitchActive = true
+    }
+
+    fun resetKillSwitch() {
+        killSwitchActive = false
+    }
+}
+
+object NovaAgentEngine {
+    const val AGENT_SYSTEM_PROMPT =
+        "When the user explicitly asks to perform a phone action (open app, set alarm/timer, add reminder, " +
+        "open settings/downloads, web search, open website URL, press back/home/recents/notifications, " +
+        "tap visible text, or scroll), reply briefly and append ONE tag at the very end:\n" +
+        "[[NOVA_ACTION:{\"type\":\"OPEN_APP|SET_ALARM|SET_TIMER|ADD_REMINDER|OPEN_SETTINGS|OPEN_DOWNLOADS|" +
+        "WEB_SEARCH|OPEN_URL|GLOBAL_BACK|GLOBAL_HOME|GLOBAL_RECENTS|GLOBAL_NOTIFICATIONS|TAP_TEXT|SCROLL_DOWN|SCROLL_UP\"," +
+        "\"target\":\"\",\"message\":\"\",\"hour\":-1,\"minute\":-1,\"seconds\":0,\"summary\":\"Short human summary\"}]]\n" +
+        "For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat."
+
+    fun extractActionFromReply(rawReply: String): Pair<String, PendingAgentAction?> {
+        val startTag = "[[NOVA_ACTION:"
+        val startIdx = rawReply.indexOf(startTag)
+        if (startIdx == -1) return rawReply.trim() to null
+        val endIdx = rawReply.indexOf("]]", startIdx + startTag.length)
+        if (endIdx == -1) return rawReply.trim() to null
+
+        val cleanText = (rawReply.substring(0, startIdx) + rawReply.substring(endIdx + 2)).trim()
+        val jsonStr = rawReply.substring(startIdx + startTag.length, endIdx).trim()
+
+        val parsed = try {
+            val obj = JSONObject(jsonStr)
+            val typeName = obj.optString("type").trim().uppercase()
+            val type = AgentActionType.entries.firstOrNull { it.name == typeName } ?: return cleanText to null
+            val target = obj.optString("target").trim()
+            val message = obj.optString("message").trim()
+            val hour = obj.optInt("hour", -1)
+            val minute = obj.optInt("minute", -1)
+            val seconds = obj.optInt("seconds", 0)
+            val summary = obj.optString("summary").trim().ifBlank {
+                "${type.name.replace('_', ' ')}${if (target.isNotBlank()) ": $target" else ""}"
+            }
+            PendingAgentAction(type, target, message, hour, minute, seconds, summary)
+        } catch (_: Exception) {
+            null
+        }
+        return cleanText to parsed
+    }
+
+    fun execute(context: Context, action: PendingAgentAction): Result<String> {
+        if (NovaAgentState.killSwitchActive) {
+            return Result.failure(IllegalStateException("Kill switch active — action cancelled."))
+        }
+        return runCatching {
+            when (action.type) {
+                AgentActionType.OPEN_APP -> launchAppByName(context, action.target)
+                AgentActionType.SET_ALARM -> setAlarm(context, action)
+                AgentActionType.SET_TIMER -> setTimer(context, action)
+                AgentActionType.ADD_REMINDER -> addReminder(context, action)
+                AgentActionType.OPEN_SETTINGS -> openSettings(context, action.target)
+                AgentActionType.OPEN_DOWNLOADS -> {
+                    context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    "Opened Downloads."
+                }
+                AgentActionType.WEB_SEARCH -> {
+                    val intent = Intent(Intent.ACTION_WEB_SEARCH)
+                        .putExtra(SearchManager.QUERY, action.target.ifBlank { action.message })
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(intent)
+                    "Searching: ${action.target.ifBlank { action.message }}"
+                }
+                AgentActionType.OPEN_URL -> openSafeUrl(context, action.target)
+                AgentActionType.GLOBAL_BACK -> runGlobal(AccessibilityService.GLOBAL_ACTION_BACK, "Back pressed.")
+                AgentActionType.GLOBAL_HOME -> runGlobal(AccessibilityService.GLOBAL_ACTION_HOME, "Home opened.")
+                AgentActionType.GLOBAL_RECENTS -> runGlobal(AccessibilityService.GLOBAL_ACTION_RECENTS, "Recents opened.")
+                AgentActionType.GLOBAL_NOTIFICATIONS -> runGlobal(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "Notifications opened.")
+                AgentActionType.TAP_TEXT -> {
+                    val svc = requireAccessibility()
+                    if (svc.tapByText(action.target)) "Tapped '${action.target}'."
+                    else error("Text '${action.target}' not found or not clickable.")
+                }
+                AgentActionType.SCROLL_DOWN -> {
+                    if (requireAccessibility().scrollScreen(forward = true)) "Scrolled down."
+                    else error("No scrollable area found.")
+                }
+                AgentActionType.SCROLL_UP -> {
+                    if (requireAccessibility().scrollScreen(forward = false)) "Scrolled up."
+                    else error("No scrollable area found.")
+                }
+            }
+        }
+    }
+
+    private fun launchAppByName(context: Context, rawName: String): String {
+        val query = rawName.trim().lowercase()
+        if (query.isBlank()) error("App name missing.")
+        val pm = context.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = pm.queryIntentActivities(launcher, 0)
+        val match = apps.firstOrNull { it.loadLabel(pm).toString().lowercase() == query }
+            ?: apps.firstOrNull { it.loadLabel(pm).toString().lowercase().contains(query) }
+            ?: apps.firstOrNull { it.activityInfo.packageName.lowercase().contains(query) }
+            ?: error("App '$rawName' not found on device.")
+        val launchIntent = pm.getLaunchIntentForPackage(match.activityInfo.packageName)
+            ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            ?: error("Unable to launch '$rawName'.")
+        context.startActivity(launchIntent)
+        return "Opened ${match.loadLabel(pm)}."
+    }
+
+    private fun setAlarm(context: Context, action: PendingAgentAction): String {
+        if (action.hour !in 0..23 || action.minute !in 0..59) error("Invalid alarm time.")
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM)
+            .putExtra(AlarmClock.EXTRA_HOUR, action.hour)
+            .putExtra(AlarmClock.EXTRA_MINUTES, action.minute)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, action.message.ifBlank { "NOVA Alarm" })
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return "Alarm opened for %02d:%02d.".format(action.hour, action.minute)
+    }
+
+    private fun setTimer(context: Context, action: PendingAgentAction): String {
+        if (action.seconds <= 0) error("Timer seconds must be greater than 0.")
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER)
+            .putExtra(AlarmClock.EXTRA_LENGTH, action.seconds)
+            .putExtra(AlarmClock.EXTRA_MESSAGE, action.message.ifBlank { "NOVA Timer" })
+            .putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        context.startActivity(intent)
+        return "Timer opened for ${action.seconds}s."
+    }
+
+    private fun addReminder(context: Context, action: PendingAgentAction): String {
+        val intent = Intent(Intent.ACTION_INSERT)
+            .setData(CalendarContract.Events.CONTENT_URI)
+            .putExtra(CalendarContract.Events.TITLE, action.message.ifBlank { action.target.ifBlank { "NOVA Reminder" } })
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (action.hour in 0..23 && action.minute in 0..59) {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, action.hour)
+                set(Calendar.MINUTE, action.minute)
+                set(Calendar.SECOND, 0)
+                if (timeInMillis <= System.currentTimeMillis()) add(Calendar.DAY_OF_YEAR, 1)
+            }
+            intent.putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, cal.timeInMillis)
+        }
+        context.startActivity(intent)
+        return "Reminder draft opened in Calendar."
+    }
+
+    private fun openSettings(context: Context, target: String): String {
+        val screen = when (target.lowercase()) {
+            "wifi", "wi-fi" -> Settings.ACTION_WIFI_SETTINGS
+            "bluetooth" -> Settings.ACTION_BLUETOOTH_SETTINGS
+            "accessibility" -> Settings.ACTION_ACCESSIBILITY_SETTINGS
+            else -> Settings.ACTION_SETTINGS
+        }
+        context.startActivity(Intent(screen).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Opened Settings."
+    }
+
+    private fun openSafeUrl(context: Context, rawUrl: String): String {
+        val url = rawUrl.trim()
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            error("Only http/https links are allowed.")
+        }
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        return "Opened link."
+    }
+
+    private fun runGlobal(code: Int, successMsg: String): String {
+        if (requireAccessibility().performSafeGlobal(code)) return successMsg
+        error("Action stopped or failed.")
+    }
+
+    private fun requireAccessibility(): NovaAccessibilityService {
+        return NovaAccessibilityService.getInstance()
+            ?: error("Enable NOVA Accessibility Service in Android Settings first.")
+    }
+}
