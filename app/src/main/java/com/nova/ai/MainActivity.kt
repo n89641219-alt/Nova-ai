@@ -492,4 +492,4 @@ fun NovaApp() {
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Stop,
-                                contentDescriptio
+                                
