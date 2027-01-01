@@ -1,3 +1,298 @@
+@file:OptIn(ExperimentalMaterial3Api::class)
+
+package com.nova.ai
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        setContent {
+            MaterialTheme(
+                colorScheme = darkColorScheme(
+                    background = BgDark,
+                    surface = SurfaceDark,
+                    primary = AccentBlue,
+                    secondary = AccentViolet,
+                    onBackground = TextPrimary,
+                    onSurface = TextPrimary
+                )
+            ) {
+                NovaApp()
+            }
+        }
+    }
+}
+
+@Composable
+fun NovaApp() {
+    val context = LocalContext.current
+    val storage = remember { NovaStorage(context) }
+    val scope = rememberCoroutineScope()
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+
+    var config by remember { mutableStateOf(storage.loadConfig()) }
+    var sessions by remember { mutableStateOf(storage.loadSessions()) }
+    var activeSessionId by remember { mutableStateOf(sessions.firstOrNull()?.id ?: UUID.randomUUID().toString()) }
+    val messages = remember {
+        mutableStateListOf<ChatMessage>().apply { sessions.firstOrNull()?.messages?.let { addAll(it) } }
+    }
+
+    var inputText by remember { mutableStateOf("") }
+    var isListening by remember { mutableStateOf(false) }
+    var isThinking by remember { mutableStateOf(false) }
+    var isSpeaking by remember { mutableStateOf(false) }
+    var isLiveMode by remember { mutableStateOf(false) }
+    var isLiveMuted by remember { mutableStateOf(false) }
+    var statusBanner by remember { mutableStateOf("") }
+    var showSettings by remember { mutableStateOf(false) }
+    var activeJob by remember { mutableStateOf<Job?>(null) }
+    var pendingAction by remember { mutableStateOf<PendingAgentAction?>(null) }
+    var killSwitchActive by remember { mutableStateOf(NovaAgentState.killSwitchActive) }
+
+    val listState = rememberLazyListState()
+    val onFinalHolder = remember { object { var action: (String) -> Unit = {} } }
+
+    val voiceManager = remember {
+        NovaVoiceManager(
+            context = context,
+            scope = scope,
+            onListeningChanged = { isListening = it },
+            onSpeakingChanged = { isSpeaking = it },
+            onPartialText = { inputText = it },
+            onFinalText = { spoken -> onFinalHolder.action(spoken) },
+            onStatusMessage = { statusBanner = it },
+            shouldAutoRestartLive = { isLiveMode && !isLiveMuted && !isThinking }
+        )
+    }
+
+    DisposableEffect(Unit) { onDispose { voiceManager.release() } }
+
+    fun persistCurrentSession() {
+        val title = messages.firstOrNull { it.role == "user" }?.content?.take(34)?.ifBlank { "New Chat" } ?: "New Chat"
+        storage.saveSession(ChatSession(id = activeSessionId, title = title, messages = messages.toList()))
+        sessions = storage.loadSessions()
+    }
+
+    fun stopAllVoiceAndJobs() {
+        activeJob?.cancel()
+        activeJob = null
+        isThinking = false
+        voiceManager.stopAll()
+    }
+
+    fun triggerKillSwitch() {
+        NovaAgentState.triggerKillSwitch()
+        killSwitchActive = true
+        pendingAction = null
+        stopAllVoiceAndJobs()
+        statusBanner = "Kill Switch ON — automation & voice stopped."
+    }
+
+    fun submitPrompt(rawPrompt: String) {
+        val prompt = rawPrompt.trim()
+        if (prompt.isEmpty() || isThinking) return
+        voiceManager.stopSpeakingAndPending()
+        statusBanner = ""
+
+        val cleanHistory = messages.filter { !it.content.startsWith("Error:") }
+        messages.add(ChatMessage(role = "user", content = prompt))
+        persistCurrentSession()
+        inputText = ""
+        isThinking = true
+
+        activeJob = scope.launch {
+            val result = AiClient.sendMessage(config, cleanHistory, prompt)
+            isThinking = false
+            result.onSuccess { reply ->
+                val (cleanReply, action) = NovaAgentEngine.extractActionFromReply(reply)
+                val displayText = cleanReply.ifBlank { action?.summary ?: reply }
+                messages.add(ChatMessage(role = "assistant", content = displayText))
+                persistCurrentSession()
+                voiceManager.speakReply(config, displayText)
+                if (action != null) {
+                    if (NovaAgentState.killSwitchActive) {
+                        killSwitchActive = true
+                        statusBanner = "Blocked by Kill Switch: ${action.summary}"
+                    } else {
+                        pendingAction = action
+                    }
+                }
+            }.onFailure { err ->
+                val errText = err.message ?: "Request failed."
+                statusBanner = errText
+                messages.add(ChatMessage(role = "assistant", content = "Error: $errText"))
+                persistCurrentSession()
+            }
+        }
+    }
+
+    onFinalHolder.action = { spoken -> submitPrompt(spoken) }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) voiceManager.interruptAndListen(resetRetries = true) else {
+            isLiveMode = false
+            statusBanner = "Microphone permission is required for voice mode."
+        }
+    }
+
+    fun requestMic(enterLive: Boolean = false, forceInterrupt: Boolean = false) {
+        if (enterLive) {
+            isLiveMode = true
+            isLiveMuted = false
+        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (forceInterrupt || enterLive) voiceManager.interruptAndListen(resetRetries = true)
+        else voiceManager.toggleListening()
+    }
+
+    fun startNewChat() {
+        stopAllVoiceAndJobs()
+        activeSessionId = UUID.randomUUID().toString()
+        messages.clear()
+        statusBanner = ""
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = {
+                NovaHistoryDrawerContent(
+                    assistantName = config.assistantName,
+                    sessions = sessions,
+                    activeSessionId = activeSessionId,
+                    onNewChat = { startNewChat(); scope.launch { drawerState.close() } },
+                    onSelectSession = { s ->
+                        stopAllVoiceAndJobs()
+                        activeSessionId = s.id
+                        messages.clear()
+                        messages.addAll(s.messages)
+                        statusBanner = ""
+                        scope.launch { drawerState.close() }
+                    },
+                    onDeleteSession = { id ->
+                        storage.deleteSession(id)
+                        sessions = storage.loadSessions()
+                        if (id == activeSessionId) startNewChat()
+                    },
+                    onClearAll = {
+                        storage.clearAllSessions()
+                        sessions = emptyList()
+                        startNewChat()
+                        scope.launch { drawerState.close() }
+                    }
+                )
+            }
+        ) {
+            Scaffold(
+                containerColor = BgDark,
+                topBar = {
+                    TopAppBar(
+                        colors = TopAppBarDefaults.topAppBarColors(containerColor = BgDark, titleContentColor = TextPrimary),
+                        navigationIcon = {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Rounded.Menu, contentDescription = "History", tint = TextPrimary)
+                            }
+                        },
+                        title = {
+                            Column {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(config.assistantName, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Surface(color = CardDark, shape = RoundedCornerShape(999.dp)) {
+                                        Text(config.provider.label, color = AccentBlue, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
+                                    }
+                                }
+                                Text(
+                                    text = when {
+                                        isListening -> "Listening..."
+                                        isThinking -> "Thinking..."
+                                        isSpeaking -> "Speaking • ${config.voiceEngine.label}"
+                                        config.apiKey.isBlank() -> "Tap settings to add API key"
+                                        else -> "${config.model.ifBlank { "No model" }} • ${config.voiceEngine.label}"
+                                    },
+                                    color = TextMuted,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = { requestMic(enterLive = true, forceInterrupt = true) }) {
+                                Icon(Icons.Rounded.GraphicEq, contentDescription = "Live Mode", tint = AccentViolet)
+                            }
+                            IconButton(onClick = {
+                                val next = config.copy(speakerEnabled = !config.speakerEnabled)
+                                config = next
+                                storage.saveConfig(next)
+                                if (!next.speakerEnabled) voiceManager.stopSpeakingAndPending()
+                            }) {
+                                Icon(
+                                    imageVector = if (config.speakerEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                                    contentDescription = "Speaker",
+                                    tint = if (config.speakerEnabled) AccentBlue else TextMuted
+                                )
+                            }
+                            IconButton(onClick = { showSettings = true }) {
+                                Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = TextPrimary)
+                            }
+                        }
+                    )
+                },
+                bottomBar = {
+                    Column(
                         modifier = Modifier.fillMaxWidth().background(BgDark).navigationBarsPadding().imePadding().padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         NovaKillSwitchBar(
@@ -121,7 +416,7 @@
             )
         }
 
-        if (showSettings) {
+                if (showSettings) {
             NovaSettingsSheet(
                 initialConfig = config,
                 storage = storage,
