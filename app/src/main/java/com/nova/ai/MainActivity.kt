@@ -20,13 +20,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,42 +30,30 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.VolumeUp
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
@@ -80,7 +62,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -93,14 +74,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -108,15 +86,6 @@ import androidx.core.content.ContextCompat
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
-
-private val BgDark = Color(0xFF0A0C10)
-private val SurfaceDark = Color(0xFF131720)
-private val CardDark = Color(0xFF1A202C)
-private val AccentBlue = Color(0xFF4F8CFF)
-private val AccentViolet = Color(0xFF8B5CF6)
-private val DangerRed = Color(0xFFEF4444)
-private val TextPrimary = Color(0xFFF3F4F6)
-private val TextMuted = Color(0xFF9CA3AF)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -160,33 +129,21 @@ fun NovaApp() {
     var activeJob by remember { mutableStateOf<Job?>(null) }
 
     val listState = rememberLazyListState()
-
     var ttsReady by remember { mutableStateOf(false) }
     var ttsEngine by remember { mutableStateOf<TextToSpeech?>(null) }
     var speechRecognizer by remember { mutableStateOf<SpeechRecognizer?>(null) }
 
     DisposableEffect(Unit) {
         val tts = TextToSpeech(context) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                ttsReady = true
-            }
+            if (status == TextToSpeech.SUCCESS) ttsReady = true
         }
         tts.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) {
-                mainHandler.post { isSpeaking = true }
-            }
-
-            override fun onDone(utteranceId: String?) {
-                mainHandler.post { isSpeaking = false }
-            }
-
+            override fun onStart(utteranceId: String?) { mainHandler.post { isSpeaking = true } }
+            override fun onDone(utteranceId: String?) { mainHandler.post { isSpeaking = false } }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) {
-                mainHandler.post { isSpeaking = false }
-            }
+            override fun onError(utteranceId: String?) { mainHandler.post { isSpeaking = false } }
         })
         ttsEngine = tts
-
         onDispose {
             tts.stop()
             tts.shutdown()
@@ -197,21 +154,12 @@ fun NovaApp() {
     fun speakReply(text: String) {
         if (!config.speakerEnabled || !ttsReady) return
         val tts = ttsEngine ?: return
-        val cleaned = text
-            .replace(Regex("[*#`_]"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+        val cleaned = text.replace(Regex("[*#`_]"), "").replace(Regex("\\s+"), " ").trim()
         if (cleaned.isEmpty()) return
-
         tts.language = Locale.getDefault()
-        val pitch = when (config.voiceStyle) {
-            "Male" -> 0.85f
-            "Female" -> 1.15f
-            else -> 1.0f
-        }
-        tts.setPitch(pitch)
+        tts.setPitch(when (config.voiceStyle) { "Male" -> 0.85f; "Female" -> 1.15f; else -> 1.0f })
         tts.setSpeechRate(1.03f)
-        tts.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, "nova_reply_${System.currentTimeMillis()}")
+        tts.speak(cleaned, TextToSpeech.QUEUE_FLUSH, null, "nova_${System.currentTimeMillis()}")
     }
 
     fun stopAllVoiceAndJobs() {
@@ -227,14 +175,12 @@ fun NovaApp() {
     fun submitPrompt(rawPrompt: String) {
         val prompt = rawPrompt.trim()
         if (prompt.isEmpty() || isThinking) return
-
         ttsEngine?.stop()
         isSpeaking = false
         statusBanner = ""
 
         val historySnapshot = messages.toList()
-        val userMsg = ChatMessage(role = "user", content = prompt)
-        messages.add(userMsg)
+        messages.add(ChatMessage(role = "user", content = prompt))
         storage.saveHistory(messages)
         inputText = ""
         isThinking = true
@@ -243,8 +189,7 @@ fun NovaApp() {
             val result = AiClient.sendMessage(config, historySnapshot, prompt)
             isThinking = false
             result.onSuccess { reply ->
-                val aiMsg = ChatMessage(role = "assistant", content = reply)
-                messages.add(aiMsg)
+                messages.add(ChatMessage(role = "assistant", content = reply))
                 storage.saveHistory(messages)
                 speakReply(reply)
             }.onFailure { err ->
@@ -261,7 +206,6 @@ fun NovaApp() {
             statusBanner = "Speech recognition unavailable on this device."
             return
         }
-        // Voice interruption: stop NOVA speaking immediately
         ttsEngine?.stop()
         isSpeaking = false
         statusBanner = ""
@@ -275,43 +219,26 @@ fun NovaApp() {
         speechRecognizer?.destroy()
         val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
         recognizer.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: Bundle?) {
-                isListening = true
-            }
-
+            override fun onReadyForSpeech(params: Bundle?) { isListening = true }
             override fun onBeginningOfSpeech() {}
             override fun onRmsChanged(rmsdB: Float) {}
             override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {
-                isListening = false
-            }
-
+            override fun onEndOfSpeech() { isListening = false }
             override fun onError(error: Int) {
                 isListening = false
                 if (error != SpeechRecognizer.ERROR_NO_MATCH && error != SpeechRecognizer.ERROR_SPEECH_TIMEOUT) {
                     statusBanner = "Voice error ($error). Try again."
                 }
             }
-
             override fun onResults(results: Bundle?) {
                 isListening = false
-                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    .orEmpty()
-                if (spoken.isNotBlank()) {
-                    submitPrompt(spoken)
-                }
+                val spoken = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (spoken.isNotBlank()) submitPrompt(spoken)
             }
-
             override fun onPartialResults(partialResults: Bundle?) {
-                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    ?.firstOrNull()
-                    .orEmpty()
-                if (partial.isNotBlank()) {
-                    inputText = partial
-                }
+                val partial = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+                if (partial.isNotBlank()) inputText = partial
             }
-
             override fun onEvent(eventType: Int, params: Bundle?) {}
         })
         speechRecognizer = recognizer
@@ -327,60 +254,30 @@ fun NovaApp() {
     val micPermissionLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) {
-            startVoiceRecognition()
-        } else {
-            statusBanner = "Microphone permission is required for voice mode."
-        }
+        if (granted) startVoiceRecognition() else statusBanner = "Microphone permission is required for voice mode."
     }
 
     fun handleMicTap() {
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            startVoiceRecognition()
-        } else {
-            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-        }
+        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) startVoiceRecognition() else micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
     }
 
     LaunchedEffect(messages.size) {
-        if (messages.isNotEmpty()) {
-            listState.animateScrollToItem(messages.size - 1)
-        }
+        if (messages.isNotEmpty()) listState.animateScrollToItem(messages.size - 1)
     }
 
     Scaffold(
         containerColor = BgDark,
         topBar = {
             TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = BgDark,
-                    titleContentColor = TextPrimary
-                ),
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = BgDark, titleContentColor = TextPrimary),
                 title = {
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = config.assistantName,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 18.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Text(config.assistantName, fontWeight = FontWeight.SemiBold, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = CardDark,
-                                shape = RoundedCornerShape(999.dp)
-                            ) {
-                                Text(
-                                    text = config.provider.label,
-                                    color = AccentBlue,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                                )
+                            Surface(color = CardDark, shape = RoundedCornerShape(999.dp)) {
+                                Text(config.provider.label, color = AccentBlue, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp))
                             }
                         }
                         Text(
@@ -420,18 +317,10 @@ fun NovaApp() {
                         storage.clearHistory()
                         statusBanner = ""
                     }) {
-                        Icon(
-                            imageVector = Icons.Rounded.DeleteOutline,
-                            contentDescription = "Clear Chat",
-                            tint = TextMuted
-                        )
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Clear Chat", tint = TextMuted)
                     }
                     IconButton(onClick = { showSettings = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.Settings,
-                            contentDescription = "Settings",
-                            tint = TextPrimary
-                        )
+                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = TextPrimary)
                     }
                 }
             )
@@ -446,14 +335,8 @@ fun NovaApp() {
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 if (statusBanner.isNotBlank()) {
-                    Text(
-                        text = statusBanner,
-                        color = DangerRed,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(bottom = 6.dp, start = 4.dp)
-                    )
+                    Text(statusBanner, color = DangerRed, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp, start = 4.dp))
                 }
-
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -463,12 +346,9 @@ fun NovaApp() {
                         value = inputText,
                         onValueChange = { inputText = it },
                         modifier = Modifier.weight(1f),
-                        placeholder = {
-                            Text("Ask ${config.assistantName}...", color = TextMuted)
-                        },
+                        placeholder = { Text("Ask ${config.assistantName}...", color = TextMuted) },
                         shape = RoundedCornerShape(24.dp),
                         maxLines = 4,
-                        singleLine = false,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                         keyboardActions = KeyboardActions(onSend = { submitPrompt(inputText) }),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -480,7 +360,6 @@ fun NovaApp() {
                             unfocusedTextColor = TextPrimary
                         )
                     )
-
                     if (isSpeaking || isThinking || isListening) {
                         Box(
                             modifier = Modifier
@@ -490,6 +369,68 @@ fun NovaApp() {
                                 .clickable { stopAllVoiceAndJobs() },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Stop,
-                                
+                            Icon(Icons.Rounded.Stop, contentDescription = "Stop", tint = Color.White)
+                        }
+                    }
+                    val showSend = inputText.isNotBlank() && !isListening
+                    Box(
+                        modifier = Modifier
+                            .size(50.dp)
+                            .clip(CircleShape)
+                            .background(Brush.linearGradient(if (isListening) listOf(DangerRed, AccentViolet) else listOf(AccentBlue, AccentViolet)))
+                            .clickable { if (showSend) submitPrompt(inputText) else handleMicTap() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (showSend) Icons.AutoMirrored.Rounded.Send else Icons.Rounded.Mic,
+                            contentDescription = if (showSend) "Send" else "Voice",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        if (messages.isEmpty()) {
+            NovaOrbEmptyState(
+                assistantName = config.assistantName,
+                isActive = isListening || isThinking || isSpeaking,
+                hasApiKey = config.apiKey.isNotBlank(),
+                onOrbClick = { handleMicTap() },
+                onOpenSettings = { showSettings = true },
+                modifier = Modifier.fillMaxSize().padding(innerPadding)
+            )
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().padding(innerPadding),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(messages, key = { it.id }) { message ->
+                    ChatBubble(message = message, assistantName = config.assistantName)
+                }
+                if (isThinking) {
+                    item {
+                        Text("${config.assistantName} is thinking...", color = AccentBlue, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    if (showSettings) {
+        NovaSettingsSheet(
+            initialConfig = config,
+            storage = storage,
+            onDismiss = { showSettings = false },
+            onSave = { updated ->
+                config = updated
+                storage.saveConfig(updated)
+                statusBanner = ""
+                showSettings = false
+            }
+        )
+    }
+}
+         
