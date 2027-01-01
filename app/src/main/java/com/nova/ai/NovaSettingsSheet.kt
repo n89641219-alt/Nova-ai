@@ -1,83 +1,3 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
-
-package com.nova.ai
-
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.DeleteForever
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import kotlinx.coroutines.launch
-
-@Composable
-internal fun NovaSettingsSheet(
-    initialConfig: NovaConfig,
-    storage: NovaStorage,
-    onDismiss: () -> Unit,
-    onSave: (NovaConfig) -> Unit,
-    onWipeKeys: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val scope = rememberCoroutineScope()
-
-    var provider by remember { mutableStateOf(initialConfig.provider) }
-    var apiKey by remember { mutableStateOf(initialConfig.apiKey) }
-    var model by remember { mutableStateOf(initialConfig.model) }
-    var baseUrl by remember { mutableStateOf(initialConfig.customBaseUrl) }
-    var assistantName by remember { mutableStateOf(initialConfig.assistantName) }
-    var personality by remember { mutableStateOf(initialConfig.personality) }
-    var voiceStyle by remember { mutableStateOf(initialConfig.voiceStyle) }
-    var voiceEngine by remember { mutableStateOf(initialConfig.voiceEngine) }
-    var elevenKey by remember { mutableStateOf(initialConfig.elevenLabsApiKey) }
-    var elevenVoiceId by remember { mutableStateOf(initialConfig.elevenLabsVoiceId) }
-    var elevenModelId by remember { mutableStateOf(initialConfig.elevenLabsModelId) }
-
-    var revealKey by remember { mutableStateOf(false) }
-    var revealElevenKey by remember { mutableStateOf(false) }
     var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var isFetching by remember { mutableStateOf(false) }
     var fetchStatus by remember { mutableStateOf("") }
@@ -252,6 +172,9 @@ internal fun NovaSettingsSheet(
             Text("Persona & Security", color = TextMuted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             OutlinedTextField(value = assistantName, onValueChange = { assistantName = it }, label = { Text("Assistant Name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
             OutlinedTextField(value = personality, onValueChange = { personality = it }, label = { Text("Personality & Tone") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+
+            HorizontalDivider(color = Color(0xFF232938), modifier = Modifier.padding(vertical = 4.dp))
+            NovaAccessibilitySettingsSection() // <-- Yahan jodi hai ye line
 
             TextButton(
                 onClick = {
