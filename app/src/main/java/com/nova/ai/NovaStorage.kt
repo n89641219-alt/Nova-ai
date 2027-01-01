@@ -7,13 +7,14 @@ import android.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
+import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 enum class AiProvider(val label: String, val defaultModel: String, val defaultBaseUrl: String) {
-    GEMINI("Google Gemini", "gemini-2.5-flash", "https://generativelanguage.googleapis.com"),
+    GEMINI("Google Gemini", "gemini-3.5-flash-lite", "https://generativelanguage.googleapis.com"),
     OPENAI("OpenAI", "gpt-4o-mini", "https://api.openai.com/v1"),
     CLAUDE("Anthropic Claude", "claude-3-5-sonnet-latest", "https://api.anthropic.com/v1"),
     GROK("xAI Grok", "grok-2-latest", "https://api.x.ai/v1"),
@@ -21,9 +22,16 @@ enum class AiProvider(val label: String, val defaultModel: String, val defaultBa
 }
 
 data class ChatMessage(
-    val id: Long = System.currentTimeMillis(),
+    val id: Long = System.nanoTime(),
     val role: String,
     val content: String
+)
+
+data class ChatSession(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "New Chat",
+    val updatedAt: Long = System.currentTimeMillis(),
+    val messages: List<ChatMessage> = emptyList()
 )
 
 data class NovaConfig(
@@ -45,7 +53,6 @@ class NovaStorage(context: Context) {
         val keyStore = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         val existing = keyStore.getKey(keyAlias, null) as? SecretKey
         if (existing != null) return existing
-
         val keyGenerator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         val spec = KeyGenParameterSpec.Builder(
             keyAlias,
@@ -70,9 +77,7 @@ class NovaStorage(context: Context) {
             System.arraycopy(iv, 0, combined, 0, iv.size)
             System.arraycopy(encrypted, 0, combined, iv.size, encrypted.size)
             Base64.encodeToString(combined, Base64.NO_WRAP)
-        } catch (_: Exception) {
-            ""
-        }
+        } catch (_: Exception) { "" }
     }
 
     private fun decrypt(encoded: String): String {
@@ -80,24 +85,21 @@ class NovaStorage(context: Context) {
         return try {
             val combined = Base64.decode(encoded, Base64.NO_WRAP)
             if (combined.size <= 12) return ""
-            val iv = combined.copyOfRange(0, 12)
-            val encrypted = combined.copyOfRange(12, combined.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, iv))
-            String(cipher.doFinal(encrypted), Charsets.UTF_8)
-        } catch (_: Exception) {
-            ""
-        }
+            cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), GCMParameterSpec(128, combined.copyOfRange(0, 12)))
+            String(cipher.doFinal(combined.copyOfRange(12, combined.size)), Charsets.UTF_8)
+        } catch (_: Exception) { "" }
     }
 
     fun loadConfig(): NovaConfig {
         val providerName = prefs.getString("provider", AiProvider.GEMINI.name) ?: AiProvider.GEMINI.name
         val provider = runCatching { AiProvider.valueOf(providerName) }.getOrDefault(AiProvider.GEMINI)
-        val encryptedKey = prefs.getString("key_${provider.name}", "") ?: ""
+        val savedModel = prefs.getString("model_${provider.name}", provider.defaultModel) ?: provider.defaultModel
+        val cleanModel = if (provider == AiProvider.GEMINI && savedModel == "gemini-2.5-flash") provider.defaultModel else savedModel
         return NovaConfig(
             provider = provider,
-            apiKey = decrypt(encryptedKey),
-            model = prefs.getString("model_${provider.name}", provider.defaultModel) ?: provider.defaultModel,
+            apiKey = decrypt(prefs.getString("key_${provider.name}", "") ?: ""),
+            model = cleanModel,
             customBaseUrl = prefs.getString("custom_base_url", AiProvider.CUSTOM.defaultBaseUrl) ?: AiProvider.CUSTOM.defaultBaseUrl,
             assistantName = prefs.getString("assistant_name", "NOVA") ?: "NOVA",
             personality = prefs.getString("personality", "Smart, concise, witty, and helpful") ?: "Smart, concise, witty, and helpful",
@@ -119,50 +121,57 @@ class NovaStorage(context: Context) {
             .apply()
     }
 
-    fun loadKeyForProvider(provider: AiProvider): String {
-        val encryptedKey = prefs.getString("key_${provider.name}", "") ?: ""
-        return decrypt(encryptedKey)
-    }
+    fun loadKeyForProvider(provider: AiProvider): String =
+        decrypt(prefs.getString("key_${provider.name}", "") ?: "")
 
     fun loadModelForProvider(provider: AiProvider): String {
-        return prefs.getString("model_${provider.name}", provider.defaultModel) ?: provider.defaultModel
+        val saved = prefs.getString("model_${provider.name}", provider.defaultModel) ?: provider.defaultModel
+        return if (provider == AiProvider.GEMINI && saved == "gemini-2.5-flash") provider.defaultModel else saved
     }
 
-    fun loadHistory(): List<ChatMessage> {
-        val raw = prefs.getString("chat_history", "[]") ?: "[]"
-        val list = mutableListOf<ChatMessage>()
+    fun loadSessions(): List<ChatSession> {
+        val raw = prefs.getString("chat_sessions", "[]") ?: "[]"
+        val list = mutableListOf<ChatSession>()
         try {
             val arr = JSONArray(raw)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                list.add(
-                    ChatMessage(
-                        id = obj.optLong("id", i.toLong()),
-                        role = obj.optString("role", "user"),
-                        content = obj.optString("content", "")
-                    )
-                )
-            }
-        } catch (_: Exception) {
-        }
-        return list
-    }
-
-    fun saveHistory(messages: List<ChatMessage>) {
-        val arr = JSONArray()
-        messages.takeLast(50).forEach { msg ->
-            arr.put(
-                JSONObject().apply {
-                    put("id", msg.id)
-                    put("role", msg.role)
-                    put("content", msg.content)
+                val msgsArr = obj.optJSONArray("messages") ?: JSONArray()
+                val msgs = mutableListOf<ChatMessage>()
+                for (j in 0 until msgsArr.length()) {
+                    val m = msgsArr.getJSONObject(j)
+                    msgs.add(ChatMessage(m.optLong("id", j.toLong()), m.optString("role", "user"), m.optString("content", "")))
                 }
-            )
-        }
-        prefs.edit().putString("chat_history", arr.toString()).apply()
+                list.add(ChatSession(obj.optString("id", UUID.randomUUID().toString()), obj.optString("title", "Chat"), obj.optLong("updatedAt", 0L), msgs))
+            }
+        } catch (_: Exception) {}
+        return list.sortedByDescending { it.updatedAt }
     }
 
-    fun clearHistory() {
-        prefs.edit().remove("chat_history").apply()
+    fun saveSession(session: ChatSession) {
+        if (session.messages.isEmpty()) return
+        val existing = loadSessions().filterNot { it.id == session.id }.toMutableList()
+        existing.add(0, session.copy(updatedAt = System.currentTimeMillis()))
+        writeSessions(existing.take(25))
+    }
+
+    fun deleteSession(sessionId: String) {
+        writeSessions(loadSessions().filterNot { it.id == sessionId })
+    }
+
+    fun clearAllSessions() {
+        prefs.edit().remove("chat_sessions").remove("chat_history").apply()
+    }
+
+    private fun writeSessions(sessions: List<ChatSession>) {
+        val arr = JSONArray()
+        sessions.forEach { s ->
+            val mArr = JSONArray()
+            s.messages.takeLast(50).forEach { m ->
+                mArr.put(JSONObject().put("id", m.id).put("role", m.role).put("content", m.content))
+            }
+            arr.put(JSONObject().put("id", s.id).put("title", s.title).put("updatedAt", s.updatedAt).put("messages", mArr))
+        }
+        prefs.edit().putString("chat_sessions", arr.toString()).apply()
     }
 }
