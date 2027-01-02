@@ -57,6 +57,10 @@ import kotlinx.coroutines.launch
 internal fun NovaSettingsSheet(
     initialConfig: NovaConfig,
     storage: NovaStorage,
+    killSwitchActive: Boolean,
+    onTriggerKill: () -> Unit,
+    onResetKill: () -> Unit,
+    
     onDismiss: () -> Unit,
     onSave: (NovaConfig) -> Unit,
     onWipeKeys: () -> Unit
@@ -243,7 +247,12 @@ internal fun NovaSettingsSheet(
             OutlinedTextField(value = personality, onValueChange = { personality = it }, label = { Text("Personality & Tone") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
 
             NovaAccessibilitySettingsSection()
-
+                NovaKillSwitchBar(
+                killSwitchActive = killSwitchActive,
+                onTriggerKill = onTriggerKill,
+                onResetKill = onResetKill
+            )
+                        
             TextButton(
                 onClick = {
                     if (!confirmWipe) confirmWipe = true
