@@ -342,17 +342,41 @@ object NovaAgentEngine {
             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
 
-        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
-            if (NovaAgentState.killSwitchActive) return@postDelayed
-            val root = NovaAccessibilityService.getInstance()?.rootInActiveWindow ?: return@postDelayed
-            val sendNodes = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/send")
-            val targetNode = sendNodes?.firstOrNull { it.isClickable }
-                ?: root.findAccessibilityNodeInfosByText("Send")?.firstOrNull { it.isClickable }
-            targetNode?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
-        }, 2500L)
+        val handler = android.os.Handler(android.os.Looper.getMainLooper())
+        fun tryClickSend(attempt: Int) {
+            if (NovaAgentState.killSwitchActive || attempt > 6) return
+            val root = NovaAccessibilityService.getInstance()?.rootInActiveWindow
+            if (root != null) {
+                val byId = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/send")
+                    ?.firstOrNull { it.isClickable }
+                val byDesc = findClickableByDesc(root, "send")
+                val target = byId ?: byDesc
+                if (target != null) {
+                    target.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+                    return
+                }
+            }
+            handler.postDelayed({ tryClickSend(attempt + 1) }, 1000L)
+        }
+        handler.postDelayed({ tryClickSend(1) }, 1500L)
+
 
             return "Sending WhatsApp message to $clean."
     }
+            private fun findClickableByDesc(
+        node: android.view.accessibility.AccessibilityNodeInfo,
+        keyword: String
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        val desc = node.contentDescription?.toString()?.lowercase() ?: ""
+        if (desc == keyword && node.isClickable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findClickableByDesc(child, keyword)
+            if (found != null) return found
+        }
+        return null
+    }
+
 }
 
         
