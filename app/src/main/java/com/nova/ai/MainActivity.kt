@@ -118,7 +118,17 @@ fun NovaApp() {
         )
     }
 
-    DisposableEffect(Unit) { onDispose { voiceManager.release() } }
+        DisposableEffect(Unit) {
+        onDispose {
+            voiceManager.release()
+            NovaWakeWordService.setAppUsingMic(false)
+        }
+    }
+
+    LaunchedEffect(isListening, isLiveMode, isSpeaking) {
+        NovaWakeWordService.setAppUsingMic(isListening || isLiveMode || isSpeaking)
+    }
+    
 
     fun persistCurrentSession() {
         val title = messages.firstOrNull { it.role == "user" }?.content?.take(34)?.ifBlank { "New Chat" } ?: "New Chat"
