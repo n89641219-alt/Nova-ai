@@ -98,7 +98,7 @@ fun NovaApp() {
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var pendingAction by remember { mutableStateOf<PendingAgentAction?>(null) }
     var killSwitchActive by remember { mutableStateOf(NovaAgentState.killSwitchActive) }
-    var menuMessageId by remember { mutableStateOf<String?>(null) }
+    var menuMessageId by remember { mutableStateOf<Long?>(null) }
     var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
     var editDraftText by remember { mutableStateOf("") }
 
@@ -198,7 +198,7 @@ fun NovaApp() {
         }
     }
 
-    fun deleteSingleMessage(messageId: String) {
+        fun deleteSingleMessage(messageId: Long) {
         val idx = messages.indexOfFirst { it.id == messageId }
         if (idx == -1) return
         messages.removeAt(idx)
