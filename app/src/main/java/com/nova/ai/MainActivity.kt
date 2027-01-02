@@ -158,7 +158,27 @@ fun NovaApp() {
                         killSwitchActive = true
                         statusBanner = "Blocked by Kill Switch: ${action.summary}"
                     } else {
-                        pendingAction = action
+                                                        val resolvedAction = if (action.type == AgentActionType.OPEN_APP) {
+                                    val resolvedPkg = NovaAppPermissions.resolvePackageName(context, action.target)
+                                    if (resolvedPkg != null) action.copy(target = resolvedPkg) else action
+                                } else action
+
+                                if (NovaAppPermissions.isActionAutoAllowed(context, resolvedAction)) {
+                                    val exec = NovaAgentEngine.execute(context, resolvedAction)
+                                    exec.onSuccess { msg ->
+                                        statusBanner = msg
+                                        messages.add(ChatMessage(role = "assistant", content = "Done: $msg"))
+                                        persistCurrentSession()
+                                    }.onFailure { err ->
+                                        val errMsg = err.message ?: "Action failed."
+                                        statusBanner = errMsg
+                                        messages.add(ChatMessage(role = "assistant", content = "Action failed: $errMsg"))
+                                        persistCurrentSession()
+                                    }
+                                } else {
+                                    pendingAction = resolvedAction
+                                }
+
                     }
                 }
             }.onFailure { err ->
