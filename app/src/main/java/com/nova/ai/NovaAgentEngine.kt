@@ -29,7 +29,9 @@ enum class AgentActionType {
     SCROLL_DOWN,
     SCROLL_UP,
     CALL_CONTACT,
-    PLAY_MEDIA
+    PLAY_MEDIA,
+    SEND_WHATSAPP
+    
     
 }
 
@@ -59,14 +61,14 @@ object NovaAgentState {
 
 object NovaAgentEngine {
         const val AGENT_SYSTEM_PROMPT =
-        "When the user explicitly asks to perform a phone action (open app, call someone, play a song/video on YouTube, set alarm/timer, add reminder, " +
+        "When the user explicitly asks to perform a phone action (open app, call someone, send a WhatsApp message, play a song/video on YouTube, set alarm/timer, add reminder, " +
         "open settings/downloads, web search, open website URL, press back/home/recents/notifications, " +
         "tap visible text, or scroll), reply briefly and append ONE tag at the very end:\n" +
-        "[[NOVA_ACTION:{\"type\":\"OPEN_APP|CALL_CONTACT|PLAY_MEDIA|SET_ALARM|SET_TIMER|ADD_REMINDER|OPEN_SETTINGS|OPEN_DOWNLOADS|" +
+        "[[NOVA_ACTION:{\"type\":\"OPEN_APP|CALL_CONTACT|SEND_WHATSAPP|PLAY_MEDIA|SET_ALARM|SET_TIMER|ADD_REMINDER|OPEN_SETTINGS|OPEN_DOWNLOADS|" +
         "WEB_SEARCH|OPEN_URL|GLOBAL_BACK|GLOBAL_HOME|GLOBAL_RECENTS|GLOBAL_NOTIFICATIONS|TAP_TEXT|SCROLL_DOWN|SCROLL_UP\"," +
         "\"target\":\"\",\"message\":\"\",\"hour\":-1,\"minute\":-1,\"seconds\":0,\"summary\":\"Short human summary\"}]]\n" +
-        "For CALL_CONTACT put contact name or phone number in target. For PLAY_MEDIA put song/video name in target. " +
-        "For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat."
+        "For CALL_CONTACT put contact name or phone number in target. For SEND_WHATSAPP put contact name or phone number in target and the text in message. " +
+        "For PLAY_MEDIA put song/video name in target. For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat."
 
     fun extractActionFromReply(rawReply: String): Pair<String, PendingAgentAction?> {
         val startTag = "[[NOVA_ACTION:"
@@ -108,6 +110,7 @@ object NovaAgentEngine {
                 AgentActionType.SET_TIMER -> setTimer(context, action)
                 AgentActionType.ADD_REMINDER -> addReminder(context, action)
                 AgentActionType.OPEN_SETTINGS -> openSettings(context, action.target)
+                AgentActionType.SEND_WHATSAPP -> sendWhatsAppMessage(context, action.target, action.message)
                 AgentActionType.CALL_CONTACT -> callContactOrNumber(context, action.target)
                 AgentActionType.PLAY_MEDIA -> playMedia(context, action.target)
                 AgentActionType.OPEN_DOWNLOADS -> {
@@ -292,7 +295,67 @@ object NovaAgentEngine {
             }
             context.startActivity(fallback)
             "Searching '$query' on YouTube."
+            }
         }
+    
+        private fun sendWhatsAppMessage(context: Context, rawTarget: String, rawMessage: String): String {
+        val clean = rawTarget.trim()
+        if (clean.isBlank()) throw IllegalArgumentException("Contact name or phone number is missing.")
+
+        val digitsOnly = clean.filter { it.isDigit() || it == '+' }
+        val isPhoneNumber = digitsOnly.length >= 3 && clean.none { it.isLetter() }
+
+        val phoneNumber = if (isPhoneNumber) {
+            digitsOnly
+        } else {
+            val hasContactsPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_CONTACTS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasContactsPerm) {
+                throw IllegalStateException("Contacts permission required.")
+            }
+            var found: String? = null
+            val cursor = context.contentResolver.query(
+                android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "${android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$clean%"),
+                null
+            )
+            cursor?.use {
+                if (it.moveToFirst()) found = it.getString(0)
+            }
+            found ?: throw IllegalArgumentException("Contact '$clean' not found.")
+        }
+
+        val pureDigits = phoneNumber.filter { it.isDigit() }
+        val waNumber = if (pureDigits.length == 10) "91$pureDigits" else pureDigits
+        val url = "https://api.whatsapp.com/send?phone=$waNumber&text=${Uri.encode(rawMessage.trim())}"
+
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setPackage("com.whatsapp")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        try {
+            context.startActivity(intent)
+        } catch (_: Exception) {
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
+
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+            if (NovaAgentState.killSwitchActive) return@postDelayed
+            val root = NovaAccessibilityService.getInstance()?.rootInActiveWindow ?: return@postDelayed
+            val sendNodes = root.findAccessibilityNodeInfosByViewId("com.whatsapp:id/send")
+            val targetNode = sendNodes?.firstOrNull { it.isClickable }
+                ?: root.findAccessibilityNodeInfosByText("Send")?.firstOrNull { it.isClickable }
+            targetNode?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+        }, 2500L)
+
+            return "Sending WhatsApp message to $clean."
     }
+}
+
+        
+    
 
 }
