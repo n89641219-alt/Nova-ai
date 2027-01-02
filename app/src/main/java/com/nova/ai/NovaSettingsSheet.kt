@@ -247,6 +247,8 @@ internal fun NovaSettingsSheet(
             OutlinedTextField(value = personality, onValueChange = { personality = it }, label = { Text("Personality & Tone") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
 
             NovaAccessibilitySettingsSection()
+                NovaAllowedAppsSection()
+                        
                 NovaKillSwitchBar(
                 killSwitchActive = killSwitchActive,
                 onTriggerKill = onTriggerKill,
