@@ -70,8 +70,8 @@ object NovaAgentEngine {
         "\"target\":\"\",\"message\":\"\",\"hour\":-1,\"minute\":-1,\"seconds\":0,\"summary\":\"Short human summary\"}]]\n" +
         "For CALL_CONTACT put contact name or phone number in target. For SEND_WHATSAPP put contact name or phone number in target and the text in message. " +
         "For PLAY_MEDIA put song/video name in target. For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat." +
-        "Never invent or guess messages, notifications, or whether an app is installed. If you cannot read a user's messages, clearly say you cannot read chats yet. Always use OPEN_APP when asked to open any app." +  
-        " Use READ_SCREEN to read text currently visible on screen. Use TYPE_TEXT with text in message to type into the active input box of any open app."
+        "Never invent or guess messages or notifications. Always use OPEN_APP when asked to open any app. " +
+        "When asked to read messages or see what is on WhatsApp/any app, use READ_SCREEN with the app name in target (e.g. target=\"WhatsApp\"). Use TYPE_TEXT with text in message to type into the active input box."
     
     fun extractActionFromReply(rawReply: String): Pair<String, PendingAgentAction?> {
         val startTag = "[[NOVA_ACTION:"
@@ -114,7 +114,7 @@ object NovaAgentEngine {
                 AgentActionType.ADD_REMINDER -> addReminder(context, action)
                 AgentActionType.OPEN_SETTINGS -> openSettings(context, action.target)
                 AgentActionType.SEND_WHATSAPP -> sendWhatsAppMessage(context, action.target, action.message)
-                AgentActionType.READ_SCREEN -> readCurrentScreen()
+                AgentActionType.READ_SCREEN -> readAppScreen(context, action.target)
                 AgentActionType.TYPE_TEXT -> typeIntoFocusedField(action.message.ifBlank { action.target })
                 AgentActionType.CALL_CONTACT -> callContactOrNumber(context, action.target)
                 AgentActionType.PLAY_MEDIA -> playMedia(context, action.target)
@@ -284,6 +284,13 @@ object NovaAgentEngine {
         val query = rawQuery.trim()
         if (query.isBlank()) throw IllegalArgumentException("Song or video name is missing.")
         val playIntent = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+               android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+                if (NovaAgentState.killSwitchActive) return@postDelayed
+                val root = NovaAccessibilityService.getInstance()?.rootInActiveWindow ?: return@postDelayed
+                val videoNode = findFirstYouTubeVideo(root)
+                videoNode?.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK)
+            }, 2500L)
+                        
             putExtra(SearchManager.QUERY, query)
             setPackage("com.google.android.youtube")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -382,7 +389,11 @@ object NovaAgentEngine {
         return null
         
        }
-                private fun readCurrentScreen(): String {
+                 private fun readAppScreen(context: Context, appName: String): String {
+        if (appName.isNotBlank()) {
+            launchAppByName(context, appName)
+            Thread.sleep(2200L)
+        }
         val root = requireAccessibility().rootInActiveWindow
             ?: error("Could not read current screen.")
         val texts = mutableListOf<String>()
@@ -395,6 +406,21 @@ object NovaAgentEngine {
         collect(root)
         if (texts.isEmpty()) return "No readable text found on screen."
         return "Screen text: " + texts.distinct().take(25).joinToString(" | ")
+    }
+
+    private fun findFirstYouTubeVideo(
+        node: android.view.accessibility.AccessibilityNodeInfo
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        val desc = node.contentDescription?.toString() ?: ""
+        if (node.isClickable && desc.contains("ago", ignoreCase = true) && !desc.contains("Sponsored", ignoreCase = true)) {
+            return node
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findFirstYouTubeVideo(child)
+            if (found != null) return found
+        }
+        return null
     }
 
     private fun typeIntoFocusedField(text: String): String {
@@ -425,10 +451,8 @@ object NovaAgentEngine {
         }
         return null
     }
-
-
 }
-
+   
         
     
 
