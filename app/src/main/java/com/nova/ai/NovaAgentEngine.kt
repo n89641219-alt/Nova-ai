@@ -68,8 +68,9 @@ object NovaAgentEngine {
         "WEB_SEARCH|OPEN_URL|GLOBAL_BACK|GLOBAL_HOME|GLOBAL_RECENTS|GLOBAL_NOTIFICATIONS|TAP_TEXT|SCROLL_DOWN|SCROLL_UP\"," +
         "\"target\":\"\",\"message\":\"\",\"hour\":-1,\"minute\":-1,\"seconds\":0,\"summary\":\"Short human summary\"}]]\n" +
         "For CALL_CONTACT put contact name or phone number in target. For SEND_WHATSAPP put contact name or phone number in target and the text in message. " +
-        "For PLAY_MEDIA put song/video name in target. For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat."
-
+        "For PLAY_MEDIA put song/video name in target. For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat." +
+        "Never invent or guess messages, notifications, or whether an app is installed. If you cannot read a user's messages, clearly say you cannot read chats yet. Always use OPEN_APP when asked to open any app."  
+    
     fun extractActionFromReply(rawReply: String): Pair<String, PendingAgentAction?> {
         val startTag = "[[NOVA_ACTION:"
         val startIdx = rawReply.indexOf(startTag)
@@ -375,7 +376,8 @@ object NovaAgentEngine {
             if (found != null) return found
         }
         return null
-    }
+        
+       }
 
 }
 
