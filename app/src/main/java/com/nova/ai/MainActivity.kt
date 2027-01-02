@@ -316,9 +316,7 @@ fun NovaApp() {
                         modifier = Modifier.fillMaxWidth().background(BgDark).navigationBarsPadding().imePadding().padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         
-                        if (statusBanner.isNotBlank()) {
-                            Text(statusBanner, color = DangerRed, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp, start = 4.dp))
-                        }
+                        
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
