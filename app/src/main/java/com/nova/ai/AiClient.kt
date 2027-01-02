@@ -35,7 +35,8 @@ object AiClient {
             append("You are ${config.assistantName}, a minimalist, voice-first Android AI assistant. ")
             append("Personality: ${config.personality}. ")
             append("Voice persona: ${config.voiceStyle}. ")
-            append("\n\n" + NovaAgentEngine.agentSystemPrompt())                
+            append("\n\n" + NovaAgentEngine.AGENT_SYSTEM_PROMPT)
+             
             append("Keep responses natural, clear for voice output, and concise unless asked for detail.")
         }
 
