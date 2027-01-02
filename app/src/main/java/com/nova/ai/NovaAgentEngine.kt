@@ -30,8 +30,9 @@ enum class AgentActionType {
     SCROLL_UP,
     CALL_CONTACT,
     PLAY_MEDIA,
-    SEND_WHATSAPP
-    
+    SEND_WHATSAPP,
+    READ_SCREEN,
+    TYPE_TEXT
     
 }
 
@@ -69,7 +70,8 @@ object NovaAgentEngine {
         "\"target\":\"\",\"message\":\"\",\"hour\":-1,\"minute\":-1,\"seconds\":0,\"summary\":\"Short human summary\"}]]\n" +
         "For CALL_CONTACT put contact name or phone number in target. For SEND_WHATSAPP put contact name or phone number in target and the text in message. " +
         "For PLAY_MEDIA put song/video name in target. For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat." +
-        "Never invent or guess messages, notifications, or whether an app is installed. If you cannot read a user's messages, clearly say you cannot read chats yet. Always use OPEN_APP when asked to open any app."  
+        "Never invent or guess messages, notifications, or whether an app is installed. If you cannot read a user's messages, clearly say you cannot read chats yet. Always use OPEN_APP when asked to open any app." +  
+        " Use READ_SCREEN to read text currently visible on screen. Use TYPE_TEXT with text in message to type into the active input box of any open app."
     
     fun extractActionFromReply(rawReply: String): Pair<String, PendingAgentAction?> {
         val startTag = "[[NOVA_ACTION:"
@@ -112,6 +114,8 @@ object NovaAgentEngine {
                 AgentActionType.ADD_REMINDER -> addReminder(context, action)
                 AgentActionType.OPEN_SETTINGS -> openSettings(context, action.target)
                 AgentActionType.SEND_WHATSAPP -> sendWhatsAppMessage(context, action.target, action.message)
+                AgentActionType.READ_SCREEN -> readCurrentScreen()
+                AgentActionType.TYPE_TEXT -> typeIntoFocusedField(action.message.ifBlank { action.target })
                 AgentActionType.CALL_CONTACT -> callContactOrNumber(context, action.target)
                 AgentActionType.PLAY_MEDIA -> playMedia(context, action.target)
                 AgentActionType.OPEN_DOWNLOADS -> {
@@ -378,6 +382,50 @@ object NovaAgentEngine {
         return null
         
        }
+                private fun readCurrentScreen(): String {
+        val root = requireAccessibility().rootInActiveWindow
+            ?: error("Could not read current screen.")
+        val texts = mutableListOf<String>()
+        fun collect(node: android.view.accessibility.AccessibilityNodeInfo) {
+            node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { texts.add(it) }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { collect(it) }
+            }
+        }
+        collect(root)
+        if (texts.isEmpty()) return "No readable text found on screen."
+        return "Screen text: " + texts.distinct().take(25).joinToString(" | ")
+    }
+
+    private fun typeIntoFocusedField(text: String): String {
+        if (text.isBlank()) error("Text to type is missing.")
+        val root = requireAccessibility().rootInActiveWindow
+            ?: error("No active window found.")
+        val inputNode = root.findFocus(android.view.accessibility.AccessibilityNodeInfo.FOCUS_INPUT)
+            ?: findEditableNode(root)
+            ?: error("No text box found on screen.")
+        val args = android.os.Bundle().apply {
+            putCharSequence(
+                android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                text
+            )
+        }
+        inputNode.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return "Typed '$text'."
+    }
+
+    private fun findEditableNode(
+        node: android.view.accessibility.AccessibilityNodeInfo
+    ): android.view.accessibility.AccessibilityNodeInfo? {
+        if (node.isEditable) return node
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            val found = findEditableNode(child)
+            if (found != null) return found
+        }
+        return null
+    }
+
 
 }
 
