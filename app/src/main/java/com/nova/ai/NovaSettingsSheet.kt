@@ -55,6 +55,18 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.Switch
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
 
 @Composable
 internal fun NovaSettingsSheet(
@@ -352,6 +364,7 @@ internal fun NovaSettingsSheet(
 
                     // TAB 3: AGENT & SECURITY
                     3 -> {
+                        NovaWakeWordSettingsSection(assistantName = assistantName)
                         NovaAccessibilitySettingsSection()
                         NovaAllowedAppsSection()
                         NovaKillSwitchBar(
@@ -415,4 +428,103 @@ internal fun NovaSettingsSheet(
         }
     }
 }
-                                    
+  @Composable
+private fun NovaWakeWordSettingsSection(assistantName: String) {
+    val context = LocalContext.current
+    var wakeEnabled by remember { mutableStateOf(NovaWakeWordService.isRunning) }
+
+    fun tryStartService() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(context)) {
+            Toast.makeText(context, "Allow 'Display over other apps' first, then turn ON again.", Toast.LENGTH_LONG).show()
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:${context.packageName}")
+            )
+            context.startActivity(intent)
+            return
+        }
+        NovaWakeWordService.start(context)
+        wakeEnabled = true
+        Toast.makeText(context, "Wake listener started", Toast.LENGTH_SHORT).show()
+    }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        tryStartService()
+    }
+
+    val micLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } else {
+                tryStartService()
+            }
+        } else {
+            Toast.makeText(context, "Mic permission required for wake word.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xFF1A1F2E))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                Text(
+                    text = "Background \"${assistantName.ifBlank { "NOVA" }}\" Wake",
+                    color = TextPrimary,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Text(
+                    text = "Kisi bhi app mein bolo ya screen off voice reply ke liye.",
+                    color = TextMuted,
+                    fontSize = 11.sp
+                )
+            }
+            Switch(
+                checked = wakeEnabled,
+                onCheckedChange = { turnOn ->
+                    if (!turnOn) {
+                        NovaWakeWordService.stop(context)
+                        wakeEnabled = false
+                    } else {
+                        val hasMic = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (!hasMic) {
+                            micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                        ) {
+                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        } else {
+                            tryStartService()
+                        }
+                    }
+                }
+            )
+        }
+        Text(
+            text = "Tip: Phone Settings → App Info → Battery → Unrestricted rakho taaki Android background listener pause na kare.",
+            color = TextMuted,
+            fontSize = 10.sp
+        )
+    }
+}
+                                  
