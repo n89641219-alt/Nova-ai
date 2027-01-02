@@ -295,15 +295,7 @@ fun NovaApp() {
                     Column(
                         modifier = Modifier.fillMaxWidth().background(BgDark).navigationBarsPadding().imePadding().padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        NovaKillSwitchBar(
-                            killSwitchActive = killSwitchActive,
-                            onTriggerKill = { triggerKillSwitch() },
-                            onResetKill = {
-                                NovaAgentState.resetKillSwitch()
-                                killSwitchActive = false
-                                statusBanner = ""
-                            }
-                        )
+                        
                         if (statusBanner.isNotBlank()) {
                             Text(statusBanner, color = DangerRed, fontSize = 12.sp, modifier = Modifier.padding(bottom = 6.dp, start = 4.dp))
                         }
@@ -420,6 +412,14 @@ fun NovaApp() {
             NovaSettingsSheet(
                 initialConfig = config,
                 storage = storage,
+                                killSwitchActive = killSwitchActive,
+                onTriggerKill = { triggerKillSwitch() },
+                onResetKill = {
+                    NovaAgentState.resetKillSwitch()
+                    killSwitchActive = false
+                    statusBanner = ""
+                },
+                
                 onDismiss = { showSettings = false },
                 onSave = { updated ->
                     config = updated
