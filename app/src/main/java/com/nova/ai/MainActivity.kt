@@ -1,19 +1,25 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 
 package com.nova.ai
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -92,6 +98,9 @@ fun NovaApp() {
     var activeJob by remember { mutableStateOf<Job?>(null) }
     var pendingAction by remember { mutableStateOf<PendingAgentAction?>(null) }
     var killSwitchActive by remember { mutableStateOf(NovaAgentState.killSwitchActive) }
+    var menuMessageId by remember { mutableStateOf<String?>(null) }
+    var editingMessage by remember { mutableStateOf<ChatMessage?>(null) }
+    var editDraftText by remember { mutableStateOf("") }
 
     val listState = rememberLazyListState()
     val onFinalHolder = remember { object { var action: (String) -> Unit = {} } }
@@ -158,27 +167,26 @@ fun NovaApp() {
                         killSwitchActive = true
                         statusBanner = "Blocked by Kill Switch: ${action.summary}"
                     } else {
-                                                        val resolvedAction = if (action.type == AgentActionType.OPEN_APP) {
-                                    val resolvedPkg = NovaAppPermissions.resolvePackageName(context, action.target)
-                                    if (resolvedPkg != null) action.copy(target = resolvedPkg) else action
-                                } else action
+                        val resolvedAction = if (action.type == AgentActionType.OPEN_APP) {
+                            val resolvedPkg = NovaAppPermissions.resolvePackageName(context, action.target)
+                            if (resolvedPkg != null) action.copy(target = resolvedPkg) else action
+                        } else action
 
-                                if (NovaAppPermissions.isActionAutoAllowed(context, resolvedAction)) {
-                                    val exec = NovaAgentEngine.execute(context, resolvedAction)
-                                    exec.onSuccess { msg ->
-                                        statusBanner = msg
-                                        messages.add(ChatMessage(role = "assistant", content = "Done: $msg"))
-                                        persistCurrentSession()
-                                    }.onFailure { err ->
-                                        val errMsg = err.message ?: "Action failed."
-                                        statusBanner = errMsg
-                                        messages.add(ChatMessage(role = "assistant", content = "Action failed: $errMsg"))
-                                        persistCurrentSession()
-                                    }
-                                } else {
-                                    pendingAction = resolvedAction
-                                }
-
+                        if (NovaAppPermissions.isActionAutoAllowed(context, resolvedAction)) {
+                            val exec = NovaAgentEngine.execute(context, resolvedAction)
+                            exec.onSuccess { msg ->
+                                statusBanner = msg
+                                messages.add(ChatMessage(role = "assistant", content = "Done: $msg"))
+                                persistCurrentSession()
+                            }.onFailure { err ->
+                                val errMsg = err.message ?: "Action failed."
+                                statusBanner = errMsg
+                                messages.add(ChatMessage(role = "assistant", content = "Action failed: $errMsg"))
+                                persistCurrentSession()
+                            }
+                        } else {
+                            pendingAction = resolvedAction
+                        }
                     }
                 }
             }.onFailure { err ->
@@ -187,6 +195,38 @@ fun NovaApp() {
                 messages.add(ChatMessage(role = "assistant", content = "Error: $errText"))
                 persistCurrentSession()
             }
+        }
+    }
+
+    fun deleteSingleMessage(messageId: String) {
+        val idx = messages.indexOfFirst { it.id == messageId }
+        if (idx == -1) return
+        messages.removeAt(idx)
+        if (messages.isEmpty()) {
+            storage.deleteSession(activeSessionId)
+            sessions = storage.loadSessions()
+        } else {
+            persistCurrentSession()
+        }
+        Toast.makeText(context, "Message deleted", Toast.LENGTH_SHORT).show()
+    }
+
+    fun saveEditedMessage(target: ChatMessage, newText: String, resend: Boolean) {
+        val trimmed = newText.trim()
+        if (trimmed.isEmpty()) return
+        val idx = messages.indexOfFirst { it.id == target.id }
+        if (idx == -1) return
+
+        if (resend && target.role == "user") {
+            stopAllVoiceAndJobs()
+            while (messages.size > idx) {
+                messages.removeAt(messages.lastIndex)
+            }
+            submitPrompt(trimmed)
+        } else {
+            messages[idx] = messages[idx].copy(content = trimmed)
+            persistCurrentSession()
+            Toast.makeText(context, "Message updated", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -215,6 +255,8 @@ fun NovaApp() {
 
     fun startNewChat() {
         stopAllVoiceAndJobs()
+        menuMessageId = null
+        editingMessage = null
         activeSessionId = UUID.randomUUID().toString()
         messages.clear()
         statusBanner = ""
@@ -235,6 +277,8 @@ fun NovaApp() {
                     onNewChat = { startNewChat(); scope.launch { drawerState.close() } },
                     onSelectSession = { s ->
                         stopAllVoiceAndJobs()
+                        menuMessageId = null
+                        editingMessage = null
                         activeSessionId = s.id
                         messages.clear()
                         messages.addAll(s.messages)
@@ -315,8 +359,6 @@ fun NovaApp() {
                     Column(
                         modifier = Modifier.fillMaxWidth().background(BgDark).navigationBarsPadding().imePadding().padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                        
-                        
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -375,7 +417,7 @@ fun NovaApp() {
                         onOrbClick = { requestMic(enterLive = true, forceInterrupt = true) },
                         onOpenSettings = { showSettings = true },
                         modifier = Modifier.fillMaxSize().padding(innerPadding)
-                    )
+                             )
                 } else {
                     LazyColumn(
                         state = listState,
@@ -383,7 +425,57 @@ fun NovaApp() {
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        items(messages, key = { it.id }) { message -> ChatBubble(message = message, assistantName = config.assistantName) }
+                        items(messages, key = { it.id }) { message ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = { menuMessageId = message.id }
+                                    )
+                            ) {
+                                ChatBubble(message = message, assistantName = config.assistantName)
+                                DropdownMenu(
+                                    expanded = menuMessageId == message.id,
+                                    onDismissRequest = { menuMessageId = null },
+                                    modifier = Modifier.background(SurfaceDark)
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Copy", color = TextPrimary) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, tint = AccentBlue)
+                                        },
+                                        onClick = {
+                                            menuMessageId = null
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            clipboard?.setPrimaryClip(ClipData.newPlainText("NOVA Message", message.content))
+                                            Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Edit", color = TextPrimary) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = AccentViolet)
+                                        },
+                                        onClick = {
+                                            menuMessageId = null
+                                            editDraftText = message.content
+                                            editingMessage = message
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Delete", color = DangerRed) },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Delete, contentDescription = null, tint = DangerRed)
+                                        },
+                                        onClick = {
+                                            menuMessageId = null
+                                            deleteSingleMessage(message.id)
+                                        }
+                                    )
+                                }
+                            }
+                        }
                         if (isThinking) {
                             item {
                                 Text("${config.assistantName} is thinking...", color = AccentBlue, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp, top = 4.dp))
@@ -392,6 +484,76 @@ fun NovaApp() {
                     }
                 }
             }
+        }
+
+        val currentEdit = editingMessage
+        if (currentEdit != null) {
+            AlertDialog(
+                onDismissRequest = { editingMessage = null },
+                containerColor = SurfaceDark,
+                titleContentColor = TextPrimary,
+                textContentColor = TextPrimary,
+                title = {
+                    Text(
+                        text = if (currentEdit.role == "user") "Edit Message" else "Edit Reply",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp
+                    )
+                },
+                text = {
+                    OutlinedTextField(
+                        value = editDraftText,
+                        onValueChange = { editDraftText = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        minLines = 2,
+                        maxLines = 6,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = BgDark,
+                            unfocusedContainerColor = BgDark,
+                            focusedBorderColor = AccentBlue,
+                            unfocusedBorderColor = Color(0xFF262D3D),
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary
+                        )
+                    )
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingMessage = null }) {
+                        Text("Cancel", color = TextMuted)
+                    }
+                },
+                confirmButton = {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(
+                            onClick = {
+                                val target = currentEdit
+                                val updated = editDraftText
+                                editingMessage = null
+                                saveEditedMessage(target, updated, resend = false)
+                            },
+                            enabled = editDraftText.isNotBlank()
+                        ) {
+                            Text("Save", color = AccentBlue)
+                        }
+                        if (currentEdit.role == "user") {
+                            Button(
+                                onClick = {
+                                    val target = currentEdit
+                                    val updated = editDraftText
+                                    editingMessage = null
+                                    saveEditedMessage(target, updated, resend = true)
+                                },
+                                enabled = editDraftText.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(containerColor = AccentBlue),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Resend", color = Color.White)
+                            }
+                        }
+                    }
+                }
+            )
         }
 
         if (isLiveMode) {
@@ -426,18 +588,17 @@ fun NovaApp() {
             )
         }
 
-                if (showSettings) {
+        if (showSettings) {
             NovaSettingsSheet(
                 initialConfig = config,
                 storage = storage,
-                                killSwitchActive = killSwitchActive,
+                killSwitchActive = killSwitchActive,
                 onTriggerKill = { triggerKillSwitch() },
                 onResetKill = {
                     NovaAgentState.resetKillSwitch()
                     killSwitchActive = false
                     statusBanner = ""
                 },
-                
                 onDismiss = { showSettings = false },
                 onSave = { updated ->
                     config = updated
@@ -481,3 +642,4 @@ fun NovaApp() {
         }
     }
 }
+ 
