@@ -27,7 +27,10 @@ enum class AgentActionType {
     GLOBAL_NOTIFICATIONS,
     TAP_TEXT,
     SCROLL_DOWN,
-    SCROLL_UP
+    SCROLL_UP,
+    CALL_CONTACT,
+    PLAY_MEDIA
+    
 }
 
 data class PendingAgentAction(
@@ -55,13 +58,14 @@ object NovaAgentState {
 }
 
 object NovaAgentEngine {
-    const val AGENT_SYSTEM_PROMPT =
-        "When the user explicitly asks to perform a phone action (open app, set alarm/timer, add reminder, " +
+        const val AGENT_SYSTEM_PROMPT =
+        "When the user explicitly asks to perform a phone action (open app, call someone, play a song/video on YouTube, set alarm/timer, add reminder, " +
         "open settings/downloads, web search, open website URL, press back/home/recents/notifications, " +
         "tap visible text, or scroll), reply briefly and append ONE tag at the very end:\n" +
-        "[[NOVA_ACTION:{\"type\":\"OPEN_APP|SET_ALARM|SET_TIMER|ADD_REMINDER|OPEN_SETTINGS|OPEN_DOWNLOADS|" +
+        "[[NOVA_ACTION:{\"type\":\"OPEN_APP|CALL_CONTACT|PLAY_MEDIA|SET_ALARM|SET_TIMER|ADD_REMINDER|OPEN_SETTINGS|OPEN_DOWNLOADS|" +
         "WEB_SEARCH|OPEN_URL|GLOBAL_BACK|GLOBAL_HOME|GLOBAL_RECENTS|GLOBAL_NOTIFICATIONS|TAP_TEXT|SCROLL_DOWN|SCROLL_UP\"," +
         "\"target\":\"\",\"message\":\"\",\"hour\":-1,\"minute\":-1,\"seconds\":0,\"summary\":\"Short human summary\"}]]\n" +
+        "For CALL_CONTACT put contact name or phone number in target. For PLAY_MEDIA put song/video name in target. " +
         "For OPEN_SETTINGS target use general, wifi, bluetooth, or accessibility. Never append this tag for normal chat."
 
     fun extractActionFromReply(rawReply: String): Pair<String, PendingAgentAction?> {
@@ -104,8 +108,10 @@ object NovaAgentEngine {
                 AgentActionType.SET_TIMER -> setTimer(context, action)
                 AgentActionType.ADD_REMINDER -> addReminder(context, action)
                 AgentActionType.OPEN_SETTINGS -> openSettings(context, action.target)
+                AgentActionType.CALL_CONTACT -> callContactOrNumber(context, action.target)
+                AgentActionType.PLAY_MEDIA -> playMedia(context, action.target)
                 AgentActionType.OPEN_DOWNLOADS -> {
-                    context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                 context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                     "Opened Downloads."
                 }
                 AgentActionType.WEB_SEARCH -> {
@@ -224,4 +230,69 @@ object NovaAgentEngine {
         return NovaAccessibilityService.getInstance()
             ?: error("Enable NOVA Accessibility Service in Android Settings first.")
     }
+        private fun callContactOrNumber(context: Context, rawTarget: String): String {
+        val clean = rawTarget.trim()
+        if (clean.isBlank()) throw IllegalArgumentException("Contact name or phone number is missing.")
+
+        val digitsOnly = clean.filter { it.isDigit() || it == '+' }
+        val isPhoneNumber = digitsOnly.length >= 3 && clean.none { it.isLetter() }
+
+        val phoneNumber = if (isPhoneNumber) {
+            digitsOnly
+        } else {
+            val hasContactsPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                context, android.Manifest.permission.READ_CONTACTS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!hasContactsPerm) {
+                throw IllegalStateException("Contacts permission required. App Info -> Permissions -> Contacts allow karo.")
+            }
+            var found: String? = null
+            val cursor = context.contentResolver.query(
+                android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                arrayOf(android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER),
+                "${android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                arrayOf("%$clean%"),
+                null
+            )
+            cursor?.use {
+                if (it.moveToFirst()) found = it.getString(0)
+            }
+            found ?: throw IllegalArgumentException("Contact '$clean' not found.")
+        }
+
+        val hasCallPerm = androidx.core.content.ContextCompat.checkSelfPermission(
+            context, android.Manifest.permission.CALL_PHONE
+        ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+
+        val intentAction = if (hasCallPerm) Intent.ACTION_CALL else Intent.ACTION_DIAL
+        val intent = Intent(intentAction, Uri.parse("tel:${Uri.encode(phoneNumber)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+        return if (hasCallPerm) "Calling $clean ($phoneNumber)." else "Opened dialer for $clean ($phoneNumber)."
+    }
+
+    private fun playMedia(context: Context, rawQuery: String): String {
+        val query = rawQuery.trim()
+        if (query.isBlank()) throw IllegalArgumentException("Song or video name is missing.")
+        val playIntent = Intent(android.provider.MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            putExtra(SearchManager.QUERY, query)
+            setPackage("com.google.android.youtube")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return try {
+            context.startActivity(playIntent)
+            "Playing '$query' on YouTube."
+        } catch (_: Exception) {
+            val fallback = Intent(
+                Intent.ACTION_VIEW,
+                Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode(query)}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+            "Searching '$query' on YouTube."
+        }
+    }
+
 }
